@@ -1,0 +1,169 @@
+{ config, pkgs, ... }:
+
+let
+  userName = "jhoko";
+  useEFI   = builtins.pathExists "/sys/firmware/efi";
+in
+{
+  imports = [ ./hardware-configuration.nix ];
+
+  # ------------------- VirtualBox -------------------
+  virtualisation.virtualbox.guest.enable      = true;
+  virtualisation.virtualbox.guest.dragAndDrop = true;
+  virtualisation.virtualbox.guest.clipboard   = true;
+
+  # ------------------- Bootloader -------------------
+  boot.loader.grub.enable              = !useEFI;
+  boot.loader.grub.useOSProber         = true;
+  boot.loader.grub.device              = if !useEFI then "/dev/sda" else "nodev";
+  boot.loader.systemd-boot.enable      = useEFI;
+  boot.loader.efi.canTouchEfiVariables = useEFI;
+
+  # ------------------- Básico -------------------
+  networking.hostName         = "nixos";
+  networking.networkmanager.enable = true;
+  # ←←← COLE AQUI ←←←
+  networking.extraHosts = ''
+    127.0.0.1 projts.git.com
+    ::1       projts.git.com
+  '';
+  time.timeZone               = "America/Sao_Paulo";
+
+  i18n.defaultLocale = "pt_BR.UTF-8";
+  i18n.extraLocaleSettings = {
+    LC_ADDRESS       = "pt_BR.UTF-8";
+    LC_IDENTIFICATION= "pt_BR.UTF-8";
+    LC_MEASUREMENT   = "pt_BR.UTF-8";
+    LC_MONETARY      = "pt_BR.UTF-8";
+    LC_NAME          = "pt_BR.UTF-8";
+    LC_NUMERIC       = "pt_BR.UTF-8";
+    LC_PAPER         = "pt_BR.UTF-8";
+    LC_TELEPHONE     = "pt_BR.UTF-8";
+    LC_TIME          = "pt_BR.UTF-8";
+  };
+
+  # ------------------- Desktop GNOME -------------------
+  services.xserver.enable                   = true;
+  services.xserver.displayManager.gdm.enable = true;
+  services.xserver.desktopManager.gnome.enable = true;
+  services.xserver.xkb.layout               = "br";
+  services.xserver.xkb.variant              = "thinkpad";
+  console.keyMap                            = "br-abnt2";
+
+  # ------------------- Áudio -------------------
+  services.printing.enable   = true;
+  services.pulseaudio.enable = false;
+  security.rtkit.enable      = true;
+  services.pipewire = {
+    enable           = true;
+    alsa.enable      = true;
+    alsa.support32Bit= true;
+    pulse.enable     = true;
+  };
+
+  # ------------------- Usuário + auto-login -------------------
+  users.users."${userName}" = {
+    isNormalUser = true;
+    description  = "Rhuan Sousa";
+    extraGroups  = [ "networkmanager" "wheel" ];
+  };
+  services.displayManager.autoLogin.enable = true;
+  services.displayManager.autoLogin.user   = userName;
+  systemd.services."getty@tty1".enable     = false;
+  systemd.services."autovt@tty1".enable    = false;
+
+  # ------------------- Pacotes básicos -------------------
+  programs.firefox.enable    = true;
+  nixpkgs.config.allowUnfree = true;
+  environment.systemPackages = with pkgs; [ git vim ];
+
+  # ------------------- Diretórios do Gitea -------------------
+  systemd.tmpfiles.rules = [
+    "d /var/lib/gitea         0755 gitea gitea -"
+    "d /var/lib/gitea/data    0755 gitea gitea -"
+    "d /var/lib/gitea/git     0755 gitea gitea -"
+    "d /var/lib/gitea/data/lfs 0755 gitea gitea -"
+    "d /var/lib/gitea/custom  0755 gitea gitea -"
+    "d /var/lib/gitea/backups 0755 gitea gitea -"
+    "d /var/log/gitea         0755 gitea gitea -"
+  ];
+
+  # ------------------- Criação automática do admin (100% funcional) -------------------
+  systemd.services.gitea-create-admin = {
+    description = "Create Gitea initial admin user";
+    wantedBy    = [ "multi-user.target" ];
+    after       = [ "gitea.service" ];
+    requires    = [ "gitea.service" ];
+    serviceConfig = {
+      Type            = "oneshot";
+      RemainAfterExit = true;
+      User            = "gitea";
+      Group           = "gitea";
+    };
+    environment = {
+      GITEA_WORK_DIR = "/var/lib/gitea";
+    };
+    script = ''
+      cd "$GITEA_WORK_DIR"
+      GITEA="${config.services.gitea.package}/bin/gitea"
+
+      if ! "$GITEA" admin user list 2>/dev/null | grep -q '^admin '; then
+        "$GITEA" admin user create \
+          --username admin \
+          --password 'mudar123' \
+          --email 'admin@projts.com' \
+          --admin \
+          --must-change-password=false
+        echo "Admin criado com sucesso → admin / mudar123"
+      else
+        echo "Admin já existe"
+      fi
+    '';
+  };
+
+  # ------------------- Gitea (NixOS 25.05) -------------------
+    
+  services.gitea = {
+    enable    = true;
+    useWizard = false;
+
+    repositoryRoot = "/var/lib/gitea/git";
+    lfs.enable     = true;
+
+    dump = {
+      enable   = true;
+      interval = "24h";
+      type     = "zip";
+    };
+
+    settings = {
+      server = {
+        DOMAIN      = "projts.git.com";
+        HTTP_ADDR   = "0.0.0.0";
+        HTTP_PORT   = 3000;
+        ROOT_URL    = "http://projts.git.com/";
+        DISABLE_SSH = true;
+      };
+      database = {
+        DB_TYPE = "sqlite3";
+        PATH    = "/var/lib/gitea/data/gitea.db";
+      };
+      repository = {
+        ROOT             = "/var/lib/gitea/git";
+        LFS_CONTENT_PATH = "/var/lib/gitea/data/lfs";
+        DUMP_BACKUP_PATH = "/var/lib/gitea/backups";
+      };
+      security.INSTALL_LOCK        = true;
+      service.DISABLE_REGISTRATION = true;
+      session.COOKIE_SECURE        = false;
+      log = {
+        ROOT_PATH = "/var/log/gitea";
+        LEVEL     = "Info";
+      };
+    };
+  };
+
+  networking.firewall.allowedTCPPorts = [ 3000 ];
+
+  system.stateVersion = "25.05";
+}
